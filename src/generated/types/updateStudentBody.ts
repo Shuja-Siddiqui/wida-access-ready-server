@@ -5,12 +5,25 @@
  * ACCESS Ready API - Adaptive ELL exit prep for K-12 students
  * OpenAPI spec version: 0.1.0
  */
+import type { EnterScoresBody } from './enterScoresBody';
 import type { UpdateStudentBodyGradeBand } from './updateStudentBodyGradeBand';
 
 export interface UpdateStudentBody {
   name?: string;
   gradeBand?: UpdateStudentBodyGradeBand;
   homeLanguage?: string;
+  /**
+     * Staff/guardian only. Updates the student's login email. Required when setting a password for a student who does not yet have one.
+     * @nullable
+     */
+  email?: string | null;
+  /**
+     * Staff/guardian only. Sets a new login password for the student.
+     * @minLength 8
+     */
+  password?: string;
+  /** Staff/guardian only. Updates the student's current score for each language domain. */
+  scores?: EnterScoresBody;
   /** @nullable */
   avatarUrl?: string | null;
   /**

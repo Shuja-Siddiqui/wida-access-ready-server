@@ -202,6 +202,7 @@ export const ListStudentsResponseItem = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -249,6 +250,7 @@ export const GetTeacherDashboardResponse = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -282,6 +284,7 @@ export const GetTeacherDashboardResponse = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -315,6 +318,7 @@ export const GetTeacherDashboardResponse = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -348,6 +352,7 @@ export const GetTeacherDashboardResponse = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -376,7 +381,8 @@ export const GetTeacherDashboardResponse = zod.object({
   "isStalled": zod.boolean(),
   "stalledDomain": zod.string().nullish(),
   "teacherRecommendation": zod.string().nullish()
-}))
+})),
+  "rosterMode": zod.enum(['assigned', 'district_shared']).optional().describe('When district_shared (demo flag), teachers see all district students; guardianId still reflects the single assigned teacher.\n')
 })
 
 
@@ -417,6 +423,7 @@ export const CreateStudentBody = zod.object({
 export const CreateStudentResponse = zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -440,6 +447,7 @@ export const GetStudentResponse = zod.object({
   "student": zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -497,16 +505,38 @@ export const GetStudentResponse = zod.object({
 
 
 /**
- * @summary Update student info
+ * Updates a student's profile. The student may update their own name,
+ * grade band, home language, and photo. Teachers, parents, principals,
+ * district admins, and super admins who can access the student may also
+ * update email, password, and per-domain scores.
+ * @summary Update student profile
  */
 export const UpdateStudentParams = zod.object({
   "studentId": zod.coerce.string()
 })
 
+export const updateStudentBodyPasswordMin = 8;
+
+
+
 export const UpdateStudentBody = zod.object({
   "name": zod.string().optional(),
   "gradeBand": zod.enum(['K-2', '3-5', '6-8', '9-12']).optional(),
   "homeLanguage": zod.string().optional(),
+  "email": zod.string().nullish().describe('Staff\/guardian only. Updates the student\'s login email. Required when setting a password for a student who does not yet have one.\n'),
+  "password": zod.string().min(updateStudentBodyPasswordMin).optional().describe('Staff\/guardian only. Sets a new login password for the student.\n'),
+  "scores": zod.object({
+  "assessmentYear": zod.number().int().optional(),
+  "listening": zod.number().optional(),
+  "speaking": zod.number().optional(),
+  "reading": zod.number().optional(),
+  "writing": zod.number().optional(),
+  "composite": zod.number().nullish(),
+  "telpasListening": zod.string().nullish(),
+  "telpasSpeaking": zod.string().nullish(),
+  "telpasReading": zod.string().nullish(),
+  "telpasWriting": zod.string().nullish()
+}).optional().describe('Staff\/guardian only. Updates the student\'s current score for each language domain.\n'),
   "avatarUrl": zod.string().nullish(),
   "assignedTeacherId": zod.string().nullish().describe('Principal-only. Reassigns the student to a different teacher at the same school. Null to remove the assignment (sets guardianId to the principal themselves as fallback).\n')
 })
@@ -514,6 +544,7 @@ export const UpdateStudentBody = zod.object({
 export const UpdateStudentResponse = zod.object({
   "id": zod.string(),
   "teacherId": zod.string(),
+  "assignedTeacherIds": zod.array(zod.string()).optional().describe('All teachers assigned to this student (school rosters).'),
   "name": zod.string(),
   "gradeBand": zod.string(),
   "stateAssessment": zod.string(),
@@ -527,6 +558,9 @@ export const UpdateStudentResponse = zod.object({
 
 
 /**
+ * Hard-deletes the student row and related session/level data. Allowed for the
+ * student's guardian (teacher profile), principals for students in their school,
+ * district admins for students in their district, and super admins. No request body.
  * @summary Delete a student and all related records
  */
 export const DeleteStudentParams = zod.object({
@@ -1236,7 +1270,10 @@ export const LinkTeacherToSchoolResponse = zod.object({
 
 
 /**
- * @summary Remove a teacher from a school
+ * Clears the staff member's school link (profile.school_id). Allowed for the
+ * principal of that school and for district admins whose district owns the school.
+ * No request body. Use PATCH .../active to deactivate login (district admin).
+ * @summary Remove a teacher or principal from a school
  */
 export const UnlinkTeacherFromSchoolParams = zod.object({
   "schoolId": zod.coerce.string(),
