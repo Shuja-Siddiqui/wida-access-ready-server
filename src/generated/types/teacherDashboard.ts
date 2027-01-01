@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { StudentWithProgress } from './studentWithProgress';
+import type { TeacherDashboardRosterMode } from './teacherDashboardRosterMode';
 
 export interface TeacherDashboard {
   teacherId: string;
@@ -15,6 +16,6 @@ export interface TeacherDashboard {
   stalledStudents: StudentWithProgress[];
   inactiveStudents: StudentWithProgress[];
   allStudents: StudentWithProgress[];
-  /** Present when demo shared roster is enabled on the server. */
-  rosterMode?: "assigned" | "district_shared";
+  /** When district_shared (demo flag), teachers see all district students; guardianId still reflects the single assigned teacher. */
+  rosterMode?: TeacherDashboardRosterMode;
 }

@@ -60,7 +60,7 @@ import {
 } from "../../lib/auth/org-access";
 import { requireAuth, requireStudentAccess } from "../../middlewares/auth";
 import { resolveStudentAccess } from "../../lib/billing/subscription";
-import { assertEmailAvailableForRole } from "../../lib/auth/email-role-uniqueness";
+import { assertEmailAvailableForRole, findUserByEmailAndRole } from "../../lib/auth/email-role-uniqueness";
 import { markUserEmailVerified } from "../../lib/auth/mark-user-email-verified";
 import { revokeStudentSessions, setUserActive } from "../../lib/auth/account-active";
 import type { AuthContext } from "../../middlewares/auth";
@@ -204,6 +204,68 @@ async function applyGuardianScores(
           eq(studentLevelsTable.tier, "academic"),
         ));
     }
+  }
+}
+
+// Profile edits send the student's current in-app level for each domain.
+// Store that value directly so the number shown in the dialog is the number saved.
+async function applyCurrentLevels(
+  studentId: string,
+  assessment: Assessment,
+  scores: {
+    listening?: number;
+    speaking?: number;
+    reading?: number;
+    writing?: number;
+    telpasListening?: string | null;
+    telpasSpeaking?: string | null;
+    telpasReading?: string | null;
+    telpasWriting?: string | null;
+  },
+) {
+  let listeningScore = scores.listening ?? null;
+  let speakingScore = scores.speaking ?? null;
+  let readingScore = scores.reading ?? null;
+  let writingScore = scores.writing ?? null;
+
+  if (assessment === "TELPAS") {
+    if (scores.telpasListening) listeningScore = telpasToNumeric(scores.telpasListening as "Beginning" | "Intermediate" | "Advanced" | "Advanced High");
+    if (scores.telpasSpeaking) speakingScore = telpasToNumeric(scores.telpasSpeaking as "Beginning" | "Intermediate" | "Advanced" | "Advanced High");
+    if (scores.telpasReading) readingScore = telpasToNumeric(scores.telpasReading as "Beginning" | "Intermediate" | "Advanced" | "Advanced High");
+    if (scores.telpasWriting) writingScore = telpasToNumeric(scores.telpasWriting as "Beginning" | "Intermediate" | "Advanced" | "Advanced High");
+  }
+
+  const scoreMap: Partial<Record<Domain, number | null>> = {
+    listening: listeningScore,
+    speaking: speakingScore,
+    reading: readingScore,
+    writing: writingScore,
+  };
+
+  const { min, max } = getAssessmentConfig(assessment).scale;
+  await ensureStudentLevels(studentId, assessment);
+
+  for (const domain of DOMAINS) {
+    const entered = scoreMap[domain];
+    if (entered == null || Number.isNaN(entered)) continue;
+    const currentLevel = Math.min(max, Math.max(min, entered));
+    const exitThreshold = getExitThreshold(assessment, domain);
+    await db
+      .update(studentLevelsTable)
+      .set({
+        currentLevel: currentLevel.toFixed(2),
+        exitThreshold: exitThreshold.toString(),
+        atExit: currentLevel >= exitThreshold,
+        source: "guardian_entered",
+        consecutivePassCount: "0",
+        consecutiveFailCount: "0",
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(studentLevelsTable.studentId, studentId),
+        eq(studentLevelsTable.domain, domain),
+        eq(studentLevelsTable.tier, "academic"),
+      ));
   }
 }
 
@@ -1118,6 +1180,29 @@ router.get("/students/:studentId", requireStudentAccess("studentId"), async (req
   });
 });
 
+function scoresWereProvided(scores: {
+  listening?: number;
+  speaking?: number;
+  reading?: number;
+  writing?: number;
+  telpasListening?: string | null;
+  telpasSpeaking?: string | null;
+  telpasReading?: string | null;
+  telpasWriting?: string | null;
+} | undefined): boolean {
+  if (!scores) return false;
+  return (
+    scores.listening != null ||
+    scores.speaking != null ||
+    scores.reading != null ||
+    scores.writing != null ||
+    Boolean(scores.telpasListening) ||
+    Boolean(scores.telpasSpeaking) ||
+    Boolean(scores.telpasReading) ||
+    Boolean(scores.telpasWriting)
+  );
+}
+
 // Update student
 router.patch("/students/:studentId", requireStudentAccess("studentId"), async (req, res): Promise<void> => {
   const params = UpdateStudentParams.safeParse(req.params);
@@ -1133,23 +1218,113 @@ router.patch("/students/:studentId", requireStudentAccess("studentId"), async (r
   }
 
   const auth = req.auth!;
+  const [existing] = await db
+    .select()
+    .from(studentsTable)
+    .where(eq(studentsTable.id, params.data.studentId))
+    .limit(1);
+
+  if (!existing) {
+    sendError(res, 404, "Student not found");
+    return;
+  }
+
+  const isStudentSelf = auth.userType === "student" && auth.id === params.data.studentId;
+  if (
+    isStudentSelf &&
+    (parsed.data.email !== undefined || parsed.data.password !== undefined || parsed.data.scores !== undefined)
+  ) {
+    sendError(res, 403, "Ask a teacher, principal, district admin, or guardian to update login details or scores");
+    return;
+  }
+  if (isStudentSelf && parsed.data.gradeBand !== undefined) {
+    sendError(res, 403, "Ask a teacher, principal, district admin, or guardian to update grade band");
+    return;
+  }
+
   const updateData: Record<string, unknown> = {};
-  if (parsed.data.name) updateData.name = parsed.data.name;
+  if (parsed.data.name) updateData.name = parsed.data.name.trim();
   if (parsed.data.gradeBand) updateData.gradeBand = parsed.data.gradeBand;
-  if (parsed.data.homeLanguage) updateData.homeLanguage = parsed.data.homeLanguage;
+  if (parsed.data.homeLanguage !== undefined) {
+    updateData.homeLanguage = parsed.data.homeLanguage.trim() || null;
+  }
   if (parsed.data.avatarUrl !== undefined) {
-    const [studentRow] = await db
-      .select({ userId: studentsTable.userId, guardianId: studentsTable.guardianId })
-      .from(studentsTable)
-      .where(eq(studentsTable.id, params.data.studentId))
-      .limit(1);
-    const isStudentOwner = auth.userType === "student" && auth.id === params.data.studentId;
-    const isGuardianForManagedAccount = !studentRow?.userId && studentRow?.guardianId === auth.id;
-    if (!isStudentOwner && !isGuardianForManagedAccount) {
+    const isGuardianForManagedAccount = !existing.userId && existing.guardianId === auth.id;
+    if (!isStudentSelf && !isGuardianForManagedAccount) {
       sendError(res, 403, "Only the student can update their profile photo");
       return;
     }
     updateData.avatarUrl = parsed.data.avatarUrl;
+  }
+
+  let nextEmail = existing.email;
+  if (parsed.data.email !== undefined) {
+    const normalizedEmail = parsed.data.email?.trim().toLowerCase() || null;
+    if (!normalizedEmail && existing.userId) {
+      sendError(res, 400, "A login email is required for this student");
+      return;
+    }
+    if (normalizedEmail) {
+      const [duplicateStudent] = await db
+        .select({ id: studentsTable.id })
+        .from(studentsTable)
+        .where(eq(studentsTable.email, normalizedEmail))
+        .limit(1);
+      if (duplicateStudent && duplicateStudent.id !== existing.id) {
+        sendError(res, 409, "That email is already used by another student");
+        return;
+      }
+      const existingUser = await findUserByEmailAndRole(normalizedEmail, "student");
+      if (existingUser && existingUser.id !== existing.userId) {
+        sendError(res, 409, "That email is already used by another student account");
+        return;
+      }
+    }
+    updateData.email = normalizedEmail;
+    nextEmail = normalizedEmail;
+  }
+
+  if (parsed.data.password) {
+    if (!nextEmail) {
+      sendError(res, 400, "Add an email before setting a password");
+      return;
+    }
+    const passwordHash = await bcrypt.hash(parsed.data.password, BCRYPT_ROUNDS);
+    updateData.passwordHash = passwordHash;
+    updateData.emailVerified = true;
+
+    if (existing.userId) {
+      await db
+        .update(usersTable)
+        .set({
+          passwordHash,
+          email: nextEmail,
+          emailVerified: true,
+          ...(typeof updateData.name === "string" ? { name: updateData.name } : {}),
+        })
+        .where(eq(usersTable.id, existing.userId));
+    } else {
+      const [createdUser] = await db
+        .insert(usersTable)
+        .values({
+          email: nextEmail,
+          name: (typeof updateData.name === "string" ? updateData.name : existing.name),
+          passwordHash,
+          role: "student",
+          emailVerified: true,
+        })
+        .returning();
+      updateData.userId = createdUser.id;
+    }
+    await revokeStudentSessions(existing.id);
+  } else if (existing.userId && (parsed.data.email !== undefined || typeof updateData.name === "string")) {
+    await db
+      .update(usersTable)
+      .set({
+        ...(parsed.data.email !== undefined && nextEmail ? { email: nextEmail } : {}),
+        ...(typeof updateData.name === "string" ? { name: updateData.name } : {}),
+      })
+      .where(eq(usersTable.id, existing.userId));
   }
 
   // assignedTeacherId — principal adds teacher to roster (multi-teacher); sets primary guardian.
@@ -1185,15 +1360,23 @@ router.patch("/students/:studentId", requireStudentAccess("studentId"), async (r
     }
   }
 
-  const [student] = await db
-    .update(studentsTable)
-    .set(updateData)
-    .where(eq(studentsTable.id, params.data.studentId))
-    .returning();
+  let student = existing;
+  if (Object.keys(updateData).length > 0) {
+    const [updated] = await db
+      .update(studentsTable)
+      .set(updateData)
+      .where(eq(studentsTable.id, params.data.studentId))
+      .returning();
 
-  if (!student) {
-    sendError(res, 404, "Student not found");
-    return;
+    if (!updated) {
+      sendError(res, 404, "Student not found");
+      return;
+    }
+    student = updated;
+  }
+
+  if (scoresWereProvided(parsed.data.scores)) {
+    await applyCurrentLevels(student.id, student.stateAssessment as Assessment, parsed.data.scores!);
   }
 
   sendSuccess(res, {
@@ -1203,6 +1386,7 @@ router.patch("/students/:studentId", requireStudentAccess("studentId"), async (r
     gradeBand: student.gradeBand,
     stateAssessment: student.stateAssessment,
     homeLanguage: student.homeLanguage,
+    email: student.email,
     avatarUrl: student.avatarUrl,
     currentStreak: student.currentStreak,
     streakShieldAvailable: student.streakShieldAvailable,

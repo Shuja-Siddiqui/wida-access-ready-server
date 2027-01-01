@@ -105,6 +105,7 @@ export * from './subscriptionPlanId';
 export * from './subscriptionStatus';
 export * from './teacher';
 export * from './teacherDashboard';
+export * from './teacherDashboardRosterMode';
 export * from './textToSpeechBody';
 export * from './unlinkTeacherFromSchool200';
 export * from './updatePricingBody';

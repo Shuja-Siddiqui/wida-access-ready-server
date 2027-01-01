@@ -458,7 +458,13 @@ paths:
     patch:
       operationId: updateStudent
       tags: [students]
-      summary: Update student info
+      summary: Update student profile
+      description: |
+        Updates a student's profile. The student may update their own name,
+        home language, and photo. Grade band is locked for the student.
+        Teachers, parents, principals, district admins, and super admins who
+        can access the student may also update grade band, email, password,
+        and per-domain current levels.
       parameters:
         - name: studentId
           in: path
@@ -1643,6 +1649,22 @@ components:
           enum: [K-2, 3-5, 6-8, 9-12]
         homeLanguage:
           type: string
+        email:
+          type: ["string", "null"]
+          description: >
+            Staff/guardian only. Updates the student's login email. Required
+            when setting a password for a student who does not yet have one.
+        password:
+          type: string
+          minLength: 8
+          description: >
+            Staff/guardian only. Sets a new login password for the student.
+        scores:
+          $ref: "#/components/schemas/EnterScoresBody"
+          description: >
+            Staff/guardian only. Updates the student's current level for each
+            language domain. Values are stored as entered, within the
+            assessment scale.
         avatarUrl:
           type: ["string", "null"]
         assignedTeacherId:
@@ -1659,6 +1681,11 @@ components:
           type: string
         teacherId:
           type: string
+        assignedTeacherIds:
+          type: array
+          items:
+            type: string
+          description: All teachers assigned to this student (school rosters).
         name:
           type: string
         gradeBand:
